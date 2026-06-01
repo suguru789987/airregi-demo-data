@@ -2,12 +2,14 @@
 """
 Air レジ 取引情報取得API (/api/transactions) 準拠 デモデータ生成スクリプト
 ==========================================================================
-連携開発（ラクミーWeb経営管理 × Airレジ）用のデモデータを生成する。
+ラクミーWeb経営管理 × Airレジ の「レジ連携開発」で使用する生のデモデータを生成する。
 
-- API仕様書 1.1.1版「IF定義書_01取引情報取得」のレスポンススキーマに準拠
-- 業態（居酒屋 / カフェ / レストラン）ごとに商品マスタ・税区分・客層を作り分け
-- ネストしたJSONレスポンスを、連携開発で扱いやすい5つのCSVに正規化分割
-- さらに「商品別売上サマリ」を月次集計したCSVを出力（本データの主役）
+方針:
+  - API仕様書 1.1.1版「IF定義書_01 取引情報取得」のレスポンススキーマに 1:1 準拠
+  - ネストしたJSONレスポンス(transactions[].orders[] / .paymentMethods[]) を
+    APIオブジェクト＝1CSVテーブルに正規化分割。列はスキーマと完全一致（派生集計列なし）
+  - 業態(居酒屋/カフェ/レストラン)ごとに商品マスタ・税区分・客層を作り分け
+  - 連携開発のコネクタ側がそのままパース／マッピング検証に使える「生データ」
 
 決定論的（random.seed固定）。何度実行しても同一出力。
 """
@@ -16,53 +18,38 @@ import os
 import random
 from datetime import date, datetime, timedelta
 
-random.seed(20260501)  # 再現性のため固定シード
+random.seed(20260501)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(BASE, "data")
-VIEWER = os.path.join(BASE, "viewer")
 os.makedirs(DATA, exist_ok=True)
-os.makedirs(VIEWER, exist_ok=True)
 
-# 生成対象期間：前月（2026年5月）1ヶ月分
 PERIOD_START = date(2026, 5, 1)
 PERIOD_END = date(2026, 5, 31)
-
 TZ = "+09:00"
 
-# 消費税ID（consumptionTaxId）: 02=標準10% / 03=軽減8% / 01=旧8% / 04=非課税
+# consumptionTaxId: 01=旧8% / 02=標準10% / 03=軽減8% / 04=非課税
 TAX_RATE = {"01": 8, "02": 10, "03": 8, "04": 0}
 
-# ---------------------------------------------------------------------------
-# ID生成ユーティリティ（仕様の桁数に準拠）
-# ---------------------------------------------------------------------------
+
 def hex32():
     return "".join(random.choice("0123456789ABCDEF") for _ in range(32))
 
 def voucher_no(seq):
-    # 21桁の伝票番号
     return f"{1000 + seq:021d}"
 
 # ---------------------------------------------------------------------------
 # 業態定義 + 商品マスタ
-#   price は店舗の税表示（taxType）に合わせた表示単価
-#     taxType 0=内税(price は税込) / 1=外税(price は税抜)
-#   各商品: (productId, name, categoryId, categoryName, price, cost, taxId, taxType, productCd)
+#   price は店舗の税表示(taxType)に合わせた表示単価 (0=内税→税込 / 1=外税→税抜)
+#   商品: (productId, name, categoryId, categoryName, price, cost, consumptionTaxId, taxType, productCd)
 # ---------------------------------------------------------------------------
-
 IZAKAYA = {
-    "storeNo": "AKR4698110001",
-    "storeName": "居酒屋 楽味 渋谷店",
-    "gyotai": "居酒屋",
-    "taxType": "1",          # 外税表示（税抜価格表示）
-    "open": (17, 24),        # 17:00-24:00
-    "regiIds": ["0001", "0002"],
-    "staffIds": ["0001", "0002", "0003", "0004"],
-    "base_tx_per_day": 26,
-    "dow_factor": {0: 0.7, 1: 0.8, 2: 0.9, 3: 1.0, 4: 1.5, 5: 1.7, 6: 1.0},  # 月..日
+    "storeNo": "AKR4698110001", "storeName": "居酒屋 楽味 渋谷店", "gyotai": "居酒屋",
+    "taxType": "1", "open": (17, 24), "regiIds": ["0001", "0002"],
+    "staffIds": ["0001", "0002", "0003", "0004"], "base_tx_per_day": 26,
+    "dow_factor": {0: 0.7, 1: 0.8, 2: 0.9, 3: 1.0, 4: 1.5, 5: 1.7, 6: 1.0},
     "customer_range": (2, 6),
     "products": [
-        # ドリンク（アルコール）
         ("10001", "生ビール(中)",     "0101", "ビール",       550, 180, "02", "1", "4901001000011"),
         ("10002", "生ビール(大)",     "0101", "ビール",       750, 250, "02", "1", "4901001000028"),
         ("10003", "瓶ビール",         "0101", "ビール",       600, 220, "02", "1", "4901001000035"),
@@ -75,7 +62,6 @@ IZAKAYA = {
         ("10022", "梅酒ソーダ",       "0105", "焼酎",         500, 130, "02", "1", "4901001000103"),
         ("10030", "ウーロン茶",       "0106", "ソフトドリンク", 350, 40,  "02", "1", "4901001000110"),
         ("10031", "コーラ",           "0106", "ソフトドリンク", 350, 45,  "02", "1", "4901001000127"),
-        # フード
         ("20001", "焼き鳥盛り合わせ", "0201", "焼き鳥",       780, 320, "02", "1", "4902002000011"),
         ("20002", "つくね串",         "0201", "焼き鳥",       220, 85,  "02", "1", "4902002000028"),
         ("20003", "ねぎま串",         "0201", "焼き鳥",       200, 78,  "02", "1", "4902002000035"),
@@ -94,19 +80,12 @@ IZAKAYA = {
         ("30001", "お通し",           "0301", "お通し",       350, 90,  "02", "1", "4903003000011"),
     ],
 }
-
 CAFE = {
-    "storeNo": "AKR4698110002",
-    "storeName": "Cafe RAKMY 表参道店",
-    "gyotai": "カフェ",
-    "taxType": "0",          # 内税表示（税込価格表示）
-    "open": (8, 20),         # 08:00-20:00
-    "regiIds": ["0001"],
-    "staffIds": ["0001", "0002", "0003"],
-    "base_tx_per_day": 72,
+    "storeNo": "AKR4698110002", "storeName": "Cafe RAKMY 表参道店", "gyotai": "カフェ",
+    "taxType": "0", "open": (8, 20), "regiIds": ["0001"],
+    "staffIds": ["0001", "0002", "0003"], "base_tx_per_day": 72,
     "dow_factor": {0: 0.9, 1: 0.95, 2: 1.0, 3: 1.0, 4: 1.1, 5: 1.4, 6: 1.3},
     "customer_range": (1, 3),
-    # taxId: イートインは10%(02)、テイクアウト想定の一部商品は軽減8%(03)
     "products": [
         ("40001", "ブレンドコーヒー",      "0401", "コーヒー",       480, 90,  "02", "0", "5901001000011"),
         ("40002", "カフェラテ",            "0401", "コーヒー",       540, 130, "02", "0", "5901001000028"),
@@ -131,16 +110,10 @@ CAFE = {
         ("50003", "オリジナルマグカップ",  "0406", "物販",           1800, 700, "02", "0", "5902002000035"),
     ],
 }
-
 RESTAURANT = {
-    "storeNo": "AKR4698110003",
-    "storeName": "Ristorante Rakumy 銀座店",
-    "gyotai": "レストラン",
-    "taxType": "0",          # 内税表示
-    "open_lunch": (11, 15),
-    "open_dinner": (17, 22),
-    "regiIds": ["0001", "0002"],
-    "staffIds": ["0001", "0002", "0003", "0004", "0005"],
+    "storeNo": "AKR4698110003", "storeName": "Ristorante Rakumy 銀座店", "gyotai": "レストラン",
+    "taxType": "0", "open_lunch": (11, 15), "open_dinner": (17, 22),
+    "regiIds": ["0001", "0002"], "staffIds": ["0001", "0002", "0003", "0004", "0005"],
     "base_tx_per_day": 48,
     "dow_factor": {0: 0.8, 1: 0.85, 2: 0.9, 3: 1.0, 4: 1.3, 5: 1.6, 6: 1.4},
     "customer_range": (1, 4),
@@ -171,11 +144,10 @@ RESTAURANT = {
         ("60091", "ランチピッツァセット",  "0510", "ランチセット", 1380, 500, "02", "0", "6901001000240"),
     ],
 }
-
 STORES = [IZAKAYA, CAFE, RESTAURANT]
 
 PAYMENT_METHODS = [
-    # (id, name, paymentType, weight)  paymentType: 000=現金 050=外部連携(Airペイ等) 101=商品券 102=売掛金
+    # (id, name, paymentType, weight)  000=現金 050=外部連携 101=商品券 102=売掛金
     ("001", "現金",           "000", 35),
     ("010", "クレジットカード", "050", 35),
     ("011", "QRコード決済",    "050", 18),
@@ -184,9 +156,7 @@ PAYMENT_METHODS = [
     ("060", "売掛金",         "102", 1),
 ]
 
-# ---------------------------------------------------------------------------
-# 1取引（会計）を生成
-# ---------------------------------------------------------------------------
+
 def pick_payment():
     pool = []
     for pid, name, ptype, w in PAYMENT_METHODS:
@@ -194,32 +164,65 @@ def pick_payment():
     return random.choice(pool)
 
 def line_tax(gross, rate, tax_type):
-    """1明細の消費税額を返す。tax_type 0=内税 / 1=外税"""
     if rate == 0:
         return 0
     if tax_type == "0":  # 内税
         return round(gross * rate / (100 + rate))
     return round(gross * rate / 100)  # 外税
 
+
+# ---------------------------------------------------------------------------
+# API スキーマに準拠した空テンプレート（列の順序＝スキーマ順）
+# ---------------------------------------------------------------------------
+TX_FIELDS = [
+    "storeNo",  # ※レスポンス最上位の項目。CSVでは結合キーとして各行に保持
+    "transactionType", "checkType", "canceledFlg", "transactionCanceledDateTime",
+    "transactionId", "transactionGroupId", "voucherCreationDateTime", "transactionDateTime",
+    "nativeAppCheckDateTime", "businessDate", "regiResetDateTime", "regiId", "staffId",
+    "voucherNo", "voucherName", "resourceName", "customerCount", "itemCount",
+    "orderAmount", "orderDiscountTotalAmount", "orderDiscountInclTaxAmount",
+    "orderSurchargeInclTaxAmount", "bundleDiscountInclTaxAmount", "setDiscountInclTaxAmount",
+    "taxExclusiveBeforeDiscount", "totalAmount", "standardTaxTotalAmount", "reducedTaxTotalAmount",
+    "noTaxTotalAmount", "taxAmount", "includedTaxAmount", "excludedTaxAmount",
+    "standardTaxAmount", "reducedTaxAmount", "change", "nonCashChangePaidAmount",
+    "nonCashChangeUnpaidAmount", "customerId", "customerNo", "updDateTime", "regDateTime",
+    "fixAmount", "standardTaxFixAmount", "reducedTaxFixAmount", "noTaxFixAmount",
+    "fixedTotalAmount", "standardTaxFixedTotalAmount", "reducedTaxFixedTotalAmount",
+    "noTaxFixedTotalAmount", "originalTransactionId", "refundType", "refundMemo",
+    "checkDate", "originalVoucherNo",
+]
+ORDER_FIELDS = [
+    "storeNo", "transactionId",  # ※結合キー（orders[]は取引配下のため親IDを保持）
+    "orderId", "productId", "productName", "productIdForReceipt", "categoryId", "categoryName",
+    "orderCount", "discountedPrice", "discountType", "discountValue", "taxRate", "taxType",
+    "cost", "productCd", "variationId", "variationName1", "variationName2", "discountCount",
+    "discountTotal", "courseParentMenuId", "hodaiParentMenuId", "printIntendedFlg",
+    "displayOrder", "consumptionTaxId", "sellingByWeightFlg", "orderQuantityStandard",
+    "salesUnitName", "salesUnitNameShort", "pricePerUnit", "orderQuantity", "orderQuantityScale",
+]
+PAY_FIELDS = [
+    "storeNo", "transactionId",  # ※結合キー
+    "paymentMethodId", "paymentDateTime", "paymentMethodName", "paymentType", "amount",
+    "standardTaxAmount", "reducedTaxAmount", "noTaxAmount", "securitiesFlg",
+]
+
+
+def blank_tx():
+    return {k: "" for k in TX_FIELDS}
+
+
 def build_transaction(store, dt, seq, ids):
-    """1件の会計取引を組み立て、(tx_header, lines, payment) を返す"""
     products = store["products"]
     cust = random.randint(*store["customer_range"])
-    tax_type_store = store["taxType"]
 
-    # --- 注文明細の選択 ---
     if store["gyotai"] == "居酒屋":
-        drinks = [p for p in products if p[2].startswith(("010",))]
+        drinks = [p for p in products if p[2].startswith("010")]
         foods = [p for p in products if not p[2].startswith("010")]
-        n_drink = random.randint(cust, cust * 2 + 1)
-        n_food = random.randint(2, 6)
-        chosen = random.choices(drinks, k=n_drink) + random.choices(foods, k=n_food)
+        chosen = random.choices(drinks, k=random.randint(cust, cust * 2 + 1)) + random.choices(foods, k=random.randint(2, 6))
     elif store["gyotai"] == "カフェ":
-        n = random.randint(1, 4)
-        chosen = random.choices(products, k=n)
-    else:  # レストラン
-        is_lunch = ids.get("is_lunch", False)
-        if is_lunch:
+        chosen = random.choices(products, k=random.randint(1, 4))
+    else:
+        if ids.get("is_lunch"):
             sets = [p for p in products if p[2] == "0510"]
             others = [p for p in products if p[2] in ("0507", "0509")]
             chosen = random.choices(sets, k=cust) + (random.choices(others, k=random.randint(0, 2)) if random.random() < 0.4 else [])
@@ -228,499 +231,206 @@ def build_transaction(store, dt, seq, ids):
             mains = [p for p in products if p[2] in ("0502", "0503", "0504", "0505")]
             drinks = [p for p in products if p[2] in ("0508", "0509")]
             dolce = [p for p in products if p[2] == "0507"]
-            chosen = (random.choices(apps, k=random.randint(1, 2))
-                      + random.choices(mains, k=cust)
+            chosen = (random.choices(apps, k=random.randint(1, 2)) + random.choices(mains, k=cust)
                       + random.choices(drinks, k=random.randint(1, cust + 1))
                       + (random.choices(dolce, k=random.randint(0, 2)) if random.random() < 0.5 else []))
 
-    # 同一商品をまとめる（productId単位で数量集約）
     agg = {}
-    order_seq = 0
     for p in chosen:
-        pid = p[0]
-        if pid not in agg:
-            agg[pid] = {"p": p, "count": 0}
-        agg[pid]["count"] += 1
+        agg.setdefault(p[0], {"p": p, "count": 0})["count"] += 1
 
     tx_id = ids["tx_id"]
     business_date = dt.strftime("%Y%m%d")
     tx_dt = dt.strftime("%Y-%m-%dT%H:%M:%S") + TZ
 
-    lines = []
-    order_amount = 0      # 小計（内税商品は税込/外税商品は税抜）
-    total_incl = 0        # 合計（税込）
-    tax_total = 0
-    incl_tax = 0
-    exc_tax = 0
-    std_total = 0
-    red_total = 0
-    notax_total = 0
-    std_tax = 0
-    red_tax = 0
-    item_count = 0
-
+    orders = []
+    order_amount = total_incl = tax_total = incl_tax = exc_tax = 0
+    std_total = red_total = notax_total = std_tax = red_tax = item_count = 0
+    seq_disp = 0
     for pid, info in agg.items():
-        p = info["p"]
-        cnt = info["count"]
+        p = info["p"]; cnt = info["count"]
         (_pid, name, cat_id, cat_name, price, cost, tax_id, p_tax_type, prod_cd) = p
         rate = TAX_RATE[tax_id]
-        gross = price * cnt  # 表示単価 × 数量
+        gross = price * cnt
         lt = line_tax(gross, rate, p_tax_type)
-        if p_tax_type == "0":  # 内税: gross は税込
-            incl_line = gross
-            order_amount += gross
-            incl_tax += lt
-        else:                  # 外税: gross は税抜
-            incl_line = gross + lt
-            order_amount += gross
-            exc_tax += lt
-        total_incl += incl_line
-        tax_total += lt
+        if p_tax_type == "0":
+            incl_line = gross; order_amount += gross; incl_tax += lt
+        else:
+            incl_line = gross + lt; order_amount += gross; exc_tax += lt
+        total_incl += incl_line; tax_total += lt
         if rate == 10:
-            std_total += incl_line
-            std_tax += lt
+            std_total += incl_line; std_tax += lt
         elif rate == 8:
-            red_total += incl_line
-            red_tax += lt
+            red_total += incl_line; red_tax += lt
         else:
             notax_total += incl_line
-        item_count += cnt
-        order_seq += 1
-
-        net_sales = incl_line - lt          # 税抜売上
-        line_cost = cost * cnt
-        lines.append({
-            "storeNo": store["storeNo"],
-            "transactionId": tx_id,
-            "businessDate": business_date,
-            "transactionDateTime": tx_dt,
-            "transactionType": "0",
-            "orderId": hex32(),
-            "productId": pid,
-            "productName": name,
-            "productIdForReceipt": name,
-            "categoryId": cat_id,
-            "categoryName": cat_name,
-            "orderCount": cnt,
-            "discountedPrice": price,
-            "taxRate": str(rate),
-            "taxType": p_tax_type,
-            "cost": cost,
-            "productCd": prod_cd,
-            "consumptionTaxId": tax_id,
-            "printIntendedFlg": "1",
-            "displayOrder": order_seq,
-            "sellingByWeightFlg": "0",
-            "lineSalesInclTax": incl_line,    # 明細税込売上
-            "lineSalesExclTax": net_sales,    # 明細税抜売上
-            "lineTaxAmount": lt,              # 明細消費税
-            "lineCost": line_cost,           # 明細原価
-            "lineGrossProfit": net_sales - line_cost,  # 明細粗利(税抜売上-原価)
+        item_count += cnt; seq_disp += 1
+        orders.append({
+            "storeNo": store["storeNo"], "transactionId": tx_id,
+            "orderId": hex32(), "productId": pid, "productName": name,
+            "productIdForReceipt": name, "categoryId": cat_id, "categoryName": cat_name,
+            "orderCount": cnt, "discountedPrice": price, "discountType": "0", "discountValue": 0,
+            "taxRate": str(rate), "taxType": p_tax_type, "cost": cost, "productCd": prod_cd,
+            "variationId": "", "variationName1": "", "variationName2": "",
+            "discountCount": 0, "discountTotal": 0, "courseParentMenuId": "", "hodaiParentMenuId": "",
+            "printIntendedFlg": "1", "displayOrder": seq_disp, "consumptionTaxId": tax_id,
+            "sellingByWeightFlg": "0", "orderQuantityStandard": "", "salesUnitName": "",
+            "salesUnitNameShort": "", "pricePerUnit": "", "orderQuantity": "", "orderQuantityScale": "",
         })
 
     pay_id, pay_name, pay_type = pick_payment()
-    paid = total_incl
     change = 0
-    if pay_type == "000":  # 現金は釣り銭発生
-        # 1000円単位前後で受領想定
-        recv = ((paid // 1000) + 1) * 1000 if paid % 1000 != 0 else paid
-        change = recv - paid
+    if pay_type == "000":
+        recv = ((total_incl // 1000) + 1) * 1000 if total_incl % 1000 else total_incl
+        change = recv - total_incl
 
-    header = {
-        "storeNo": store["storeNo"],
-        "transactionType": "0",
-        "checkType": "0",
-        "canceledFlg": "0",
-        "transactionId": tx_id,
-        "transactionGroupId": tx_id,
-        "voucherCreationDateTime": tx_dt,
-        "transactionDateTime": tx_dt,
-        "businessDate": business_date,
-        "regiId": ids["regiId"],
-        "staffId": ids["staffId"],
-        "voucherNo": ids["voucherNo"],
-        "resourceName": ids.get("resourceName", ""),
-        "customerCount": cust,
-        "itemCount": item_count,
-        "orderAmount": order_amount,
-        "orderDiscountTotalAmount": 0,
-        "totalAmount": total_incl,
-        "standardTaxTotalAmount": std_total,
-        "reducedTaxTotalAmount": red_total,
-        "noTaxTotalAmount": notax_total,
-        "taxAmount": tax_total,
-        "includedTaxAmount": incl_tax,
-        "excludedTaxAmount": exc_tax,
-        "standardTaxAmount": std_tax,
-        "reducedTaxAmount": red_tax,
-        "change": change,
-        "customerId": "",
-        "customerNo": "",
-        "updDateTime": tx_dt,
-        "regDateTime": tx_dt,
-        "originalTransactionId": "",
-        "refundType": "",
+    h = blank_tx()
+    h.update({
+        "storeNo": store["storeNo"], "transactionType": "0", "checkType": "0", "canceledFlg": "0",
+        "transactionCanceledDateTime": "", "transactionId": tx_id, "transactionGroupId": tx_id,
+        "voucherCreationDateTime": tx_dt, "transactionDateTime": tx_dt, "nativeAppCheckDateTime": tx_dt,
+        "businessDate": business_date, "regiResetDateTime": "", "regiId": ids["regiId"],
+        "staffId": ids["staffId"], "voucherNo": ids["voucherNo"], "voucherName": f"伝票{ids['voucherNo'][-6:]}",
+        "resourceName": ids.get("resourceName", ""), "customerCount": cust, "itemCount": item_count,
+        "orderAmount": order_amount, "orderDiscountTotalAmount": 0, "orderDiscountInclTaxAmount": 0,
+        "orderSurchargeInclTaxAmount": 0, "bundleDiscountInclTaxAmount": 0, "setDiscountInclTaxAmount": 0,
+        "taxExclusiveBeforeDiscount": exc_tax, "totalAmount": total_incl,
+        "standardTaxTotalAmount": std_total, "reducedTaxTotalAmount": red_total,
+        "noTaxTotalAmount": notax_total, "taxAmount": tax_total, "includedTaxAmount": incl_tax,
+        "excludedTaxAmount": exc_tax, "standardTaxAmount": std_tax, "reducedTaxAmount": red_tax,
+        "change": change, "nonCashChangePaidAmount": 0, "nonCashChangeUnpaidAmount": 0,
+        "customerId": "", "customerNo": "", "updDateTime": tx_dt, "regDateTime": tx_dt,
+        "originalTransactionId": "", "refundType": "", "refundMemo": "", "checkDate": "", "originalVoucherNo": "",
+    })
+    pay = {
+        "storeNo": store["storeNo"], "transactionId": tx_id, "paymentMethodId": pay_id,
+        "paymentDateTime": tx_dt, "paymentMethodName": pay_name, "paymentType": pay_type,
+        "amount": total_incl, "standardTaxAmount": std_tax, "reducedTaxAmount": red_tax,
+        "noTaxAmount": 0, "securitiesFlg": "1" if pay_type == "101" else "0",
     }
-
-    payment = {
-        "storeNo": store["storeNo"],
-        "transactionId": tx_id,
-        "paymentMethodId": pay_id,
-        "paymentDateTime": tx_dt,
-        "paymentMethodName": pay_name,
-        "paymentType": pay_type,
-        "amount": total_incl,
-        "standardTaxAmount": std_tax,
-        "reducedTaxAmount": red_tax,
-        "noTaxAmount": 0,
-        "securitiesFlg": "1" if pay_type == "101" else "0",
-        "change": change,
-    }
-    return header, lines, payment
+    return h, orders, pay
 
 
-def random_time(dt_date, open_range):
-    """営業時間帯の中でランダムな時刻のdatetimeを返す（混雑時間に寄せる）"""
+def random_time(d, open_range):
     start_h, end_h = open_range
-    # ピーク寄りのサンプリング
     span_min = (end_h - start_h) * 60
-    # 三角分布で中盤〜後半に寄せる
     minute = int(random.triangular(0, span_min, span_min * 0.65))
-    base = datetime(dt_date.year, dt_date.month, dt_date.day, start_h % 24, 0, 0)
+    base = datetime(d.year, d.month, d.day, start_h % 24, 0, 0)
     return base + timedelta(minutes=minute)
 
 
-# ---------------------------------------------------------------------------
-# メイン生成
-# ---------------------------------------------------------------------------
 def main():
-    tx_rows, line_rows, pay_rows = [], [], []
-    store_rows, product_rows = [], []
-
-    global_seq = 0
+    tx_rows, order_rows, pay_rows, store_rows = [], [], [], []
+    g = 0
 
     for store in STORES:
-        # 店舗マスタ
         if store["gyotai"] == "レストラン":
             hours = f'{store["open_lunch"][0]:02d}:00-{store["open_lunch"][1]:02d}:00 / {store["open_dinner"][0]:02d}:00-{store["open_dinner"][1]:02d}:00'
         else:
             hours = f'{store["open"][0]:02d}:00-{store["open"][1] % 24:02d}:00'
         store_rows.append({
-            "storeNo": store["storeNo"],
-            "storeName": store["storeName"],
-            "gyotai": store["gyotai"],
-            "taxDisplay": "内税" if store["taxType"] == "0" else "外税",
-            "businessHours": hours,
+            "storeNo": store["storeNo"], "storeName": store["storeName"], "gyotai": store["gyotai"],
+            "taxDisplay": "内税" if store["taxType"] == "0" else "外税", "businessHours": hours,
         })
-        # 商品マスタ
-        for p in store["products"]:
-            (pid, name, cat_id, cat_name, price, cost, tax_id, p_tax_type, prod_cd) = p
-            rate = TAX_RATE[tax_id]
-            product_rows.append({
-                "storeNo": store["storeNo"],
-                "productId": pid,
-                "productName": name,
-                "categoryId": cat_id,
-                "categoryName": cat_name,
-                "unitPrice": price,
-                "cost": cost,
-                "consumptionTaxId": tax_id,
-                "taxRate": rate,
-                "taxType": p_tax_type,
-                "taxDisplay": "内税" if p_tax_type == "0" else "外税",
-                "productCd": prod_cd,
-            })
 
-        # 日次ループ
         d = PERIOD_START
         while d <= PERIOD_END:
-            dow = d.weekday()
-            factor = store["dow_factor"][dow]
-            n_tx = max(1, int(round(store["base_tx_per_day"] * factor * random.uniform(0.85, 1.15))))
-
+            n_tx = max(1, int(round(store["base_tx_per_day"] * store["dow_factor"][d.weekday()] * random.uniform(0.85, 1.15))))
             for _ in range(n_tx):
-                global_seq += 1
-                ids = {
-                    "tx_id": hex32(),
-                    "regiId": random.choice(store["regiIds"]),
-                    "staffId": random.choice(store["staffIds"]),
-                    "voucherNo": voucher_no(global_seq),
-                }
+                g += 1
+                ids = {"tx_id": hex32(), "regiId": random.choice(store["regiIds"]),
+                       "staffId": random.choice(store["staffIds"]), "voucherNo": voucher_no(g)}
                 if store["gyotai"] == "レストラン":
-                    is_lunch = random.random() < 0.45
-                    ids["is_lunch"] = is_lunch
-                    dt = random_time(d, store["open_lunch"] if is_lunch else store["open_dinner"])
+                    ids["is_lunch"] = random.random() < 0.45
+                    dt = random_time(d, store["open_lunch"] if ids["is_lunch"] else store["open_dinner"])
                     ids["resourceName"] = random.choice(["", "", "テーブル1", "テーブル2", "テーブル3", "個室A"])
                 elif store["gyotai"] == "居酒屋":
                     dt = random_time(d, store["open"])
                     ids["resourceName"] = random.choice(["", "", "カウンター", "テーブル1", "テーブル2", "個室A", "個室B"])
                 else:
-                    dt = random_time(d, store["open"])
-                    ids["resourceName"] = ""
+                    dt = random_time(d, store["open"]); ids["resourceName"] = ""
 
-                header, lines, payment = build_transaction(store, dt, global_seq, ids)
-
-                # 取消（レジ締め前削除）を約1.2%混入
-                if random.random() < 0.012:
-                    header["canceledFlg"] = "1"
-                    header["transactionCanceledDateTime"] = header["transactionDateTime"]
-                    for ln in lines:
-                        ln["_canceled"] = "1"
-                else:
-                    header["transactionCanceledDateTime"] = ""
-                    for ln in lines:
-                        ln["_canceled"] = "0"
-
-                tx_rows.append(header)
-                line_rows.extend(lines)
-                pay_rows.append(payment)
-
+                h, orders, pay = build_transaction(store, dt, g, ids)
+                if random.random() < 0.012:  # レジ締め前取消
+                    h["canceledFlg"] = "1"; h["transactionCanceledDateTime"] = h["transactionDateTime"]
+                tx_rows.append(h); order_rows.extend(orders); pay_rows.append(pay)
             d += timedelta(days=1)
 
-        # 返品伝票を約2%生成（transactionType=1, 元会計を参照）
-        store_tx = [t for t in tx_rows if t["storeNo"] == store["storeNo"] and t["canceledFlg"] == "0"]
-        n_refund = int(len(store_tx) * 0.02)
-        for _ in range(n_refund):
-            global_seq += 1
+        # 返品伝票（約2%・元会計参照）
+        store_tx = [t for t in tx_rows if t["storeNo"] == store["storeNo"] and t["transactionType"] == "0" and t["canceledFlg"] == "0"]
+        for _ in range(int(len(store_tx) * 0.02)):
+            g += 1
             orig = random.choice(store_tx)
-            orig_lines = [l for l in line_rows if l["transactionId"] == orig["transactionId"]]
-            if not orig_lines:
+            o_orders = [o for o in order_rows if o["transactionId"] == orig["transactionId"]]
+            if not o_orders:
                 continue
-            ref_line = random.choice(orig_lines)
+            ro = random.choice(o_orders)
             tx_id = hex32()
-            # 元の取引日の翌日に返品されたと想定
             ref_dt = datetime.strptime(orig["transactionDateTime"][:19], "%Y-%m-%dT%H:%M:%S") + timedelta(days=1)
             ref_dt_s = ref_dt.strftime("%Y-%m-%dT%H:%M:%S") + TZ
-            ref_bd = ref_dt.strftime("%Y%m%d")
-            cnt = 1
-            incl = ref_line["discountedPrice"] * cnt if ref_line["taxType"] == "0" else ref_line["discountedPrice"] * cnt + line_tax(ref_line["discountedPrice"] * cnt, int(ref_line["taxRate"]), ref_line["taxType"])
-            lt = line_tax(ref_line["discountedPrice"] * cnt, int(ref_line["taxRate"]), ref_line["taxType"])
-            net = incl - lt
-            tx_rows.append({
-                **{k: "" for k in tx_rows[0].keys()},
-                "storeNo": store["storeNo"],
-                "transactionType": "1",
-                "checkType": "",
-                "canceledFlg": "0",
-                "transactionId": tx_id,
-                "transactionGroupId": "",
-                "transactionDateTime": ref_dt_s,
-                "voucherCreationDateTime": ref_dt_s,
-                "businessDate": ref_bd,
-                "regiId": orig["regiId"],
-                "staffId": orig["staffId"],
-                "voucherNo": voucher_no(global_seq),
-                "resourceName": "",
-                "customerCount": 1,
-                "itemCount": cnt,
-                "orderAmount": ref_line["discountedPrice"] * cnt,
-                "orderDiscountTotalAmount": 0,
-                "totalAmount": incl,
-                "standardTaxTotalAmount": incl if int(ref_line["taxRate"]) == 10 else 0,
-                "reducedTaxTotalAmount": incl if int(ref_line["taxRate"]) == 8 else 0,
-                "noTaxTotalAmount": 0,
-                "taxAmount": lt,
-                "includedTaxAmount": lt if ref_line["taxType"] == "0" else 0,
-                "excludedTaxAmount": lt if ref_line["taxType"] == "1" else 0,
-                "standardTaxAmount": lt if int(ref_line["taxRate"]) == 10 else 0,
-                "reducedTaxAmount": lt if int(ref_line["taxRate"]) == 8 else 0,
-                "change": 0,
-                "customerId": "",
-                "customerNo": "",
-                "updDateTime": ref_dt_s,
-                "regDateTime": ref_dt_s,
-                "originalTransactionId": orig["transactionId"],
-                "refundType": "1",
-                "transactionCanceledDateTime": "",
+            rate = int(ro["taxRate"]); ttype = ro["taxType"]; price = ro["discountedPrice"]
+            lt = line_tax(price, rate, ttype)
+            incl = price if ttype == "0" else price + lt
+
+            h = blank_tx()
+            h.update({
+                "storeNo": store["storeNo"], "transactionType": "1", "checkType": "", "canceledFlg": "0",
+                "transactionCanceledDateTime": "", "transactionId": tx_id, "transactionGroupId": "",
+                "voucherCreationDateTime": "", "transactionDateTime": ref_dt_s, "nativeAppCheckDateTime": "",
+                "businessDate": ref_dt.strftime("%Y%m%d"), "regiResetDateTime": "", "regiId": orig["regiId"],
+                "staffId": orig["staffId"], "voucherNo": voucher_no(g), "voucherName": "", "resourceName": "",
+                "customerCount": 1, "itemCount": 1, "orderAmount": price if ttype == "1" else incl,
+                "orderDiscountTotalAmount": 0, "orderDiscountInclTaxAmount": 0, "orderSurchargeInclTaxAmount": 0,
+                "bundleDiscountInclTaxAmount": 0, "setDiscountInclTaxAmount": 0,
+                "taxExclusiveBeforeDiscount": lt if ttype == "1" else 0, "totalAmount": incl,
+                "standardTaxTotalAmount": incl if rate == 10 else 0, "reducedTaxTotalAmount": incl if rate == 8 else 0,
+                "noTaxTotalAmount": 0, "taxAmount": lt, "includedTaxAmount": lt if ttype == "0" else 0,
+                "excludedTaxAmount": lt if ttype == "1" else 0, "standardTaxAmount": lt if rate == 10 else 0,
+                "reducedTaxAmount": lt if rate == 8 else 0, "change": "", "nonCashChangePaidAmount": "",
+                "nonCashChangeUnpaidAmount": "", "customerId": "", "customerNo": "",
+                "updDateTime": ref_dt_s, "regDateTime": ref_dt_s,
+                "originalTransactionId": orig["transactionId"], "refundType": "1", "refundMemo": "",
+                "checkDate": orig["businessDate"], "originalVoucherNo": orig["voucherNo"],
             })
-            line_rows.append({
-                **{k: "" for k in line_rows[0].keys()},
-                "storeNo": store["storeNo"],
-                "transactionId": tx_id,
-                "businessDate": ref_bd,
-                "transactionDateTime": ref_dt_s,
-                "transactionType": "1",
-                "orderId": hex32(),
-                "productId": ref_line["productId"],
-                "productName": ref_line["productName"],
-                "productIdForReceipt": ref_line["productName"],
-                "categoryId": ref_line["categoryId"],
-                "categoryName": ref_line["categoryName"],
-                "orderCount": cnt,
-                "discountedPrice": ref_line["discountedPrice"],
-                "taxRate": ref_line["taxRate"],
-                "taxType": ref_line["taxType"],
-                "cost": ref_line["cost"],
-                "productCd": ref_line["productCd"],
-                "consumptionTaxId": ref_line["consumptionTaxId"],
-                "printIntendedFlg": "1",
-                "displayOrder": 1,
+            order = {k: "" for k in ORDER_FIELDS}
+            order.update({
+                "storeNo": store["storeNo"], "transactionId": tx_id, "orderId": hex32(),
+                "productId": ro["productId"], "productName": ro["productName"],
+                "productIdForReceipt": ro["productName"], "categoryId": ro["categoryId"],
+                "categoryName": ro["categoryName"], "orderCount": 1, "discountedPrice": price,
+                "discountType": "0", "discountValue": 0, "taxRate": ro["taxRate"], "taxType": ttype,
+                "cost": ro["cost"], "productCd": ro["productCd"], "discountCount": 0, "discountTotal": 0,
+                "printIntendedFlg": "1", "displayOrder": 1, "consumptionTaxId": ro["consumptionTaxId"],
                 "sellingByWeightFlg": "0",
-                "lineSalesInclTax": incl,
-                "lineSalesExclTax": net,
-                "lineTaxAmount": lt,
-                "lineCost": ref_line["cost"] * cnt,
-                "lineGrossProfit": net - ref_line["cost"] * cnt,
-                "_canceled": "0",
             })
+            tx_rows.append(h); order_rows.append(order)
             pay_rows.append({
-                "storeNo": store["storeNo"],
-                "transactionId": tx_id,
-                "paymentMethodId": "001",
-                "paymentDateTime": ref_dt_s,
-                "paymentMethodName": "現金",
-                "paymentType": "000",
-                "amount": incl,
-                "standardTaxAmount": lt if int(ref_line["taxRate"]) == 10 else 0,
-                "reducedTaxAmount": lt if int(ref_line["taxRate"]) == 8 else 0,
-                "noTaxAmount": 0,
-                "securitiesFlg": "0",
-                "change": 0,
+                "storeNo": store["storeNo"], "transactionId": tx_id, "paymentMethodId": "001",
+                "paymentDateTime": ref_dt_s, "paymentMethodName": "現金", "paymentType": "000",
+                "amount": incl, "standardTaxAmount": lt if rate == 10 else 0,
+                "reducedTaxAmount": lt if rate == 8 else 0, "noTaxAmount": 0, "securitiesFlg": "0",
             })
 
-    # -----------------------------------------------------------------------
-    # CSV出力
-    # -----------------------------------------------------------------------
     def write_csv(name, rows, fields):
-        path = os.path.join(DATA, name)
-        with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        with open(os.path.join(DATA, name), "w", newline="", encoding="utf-8-sig") as f:
             w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
             w.writeheader()
-            for r in rows:
-                w.writerow(r)
-        return path
+            w.writerows(rows)
 
-    write_csv("stores.csv", store_rows,
+    # APIスキーマ準拠の生データ（主役: orders.csv = 商品別売上明細）
+    write_csv("transactions.csv", tx_rows, TX_FIELDS)
+    write_csv("orders.csv", order_rows, ORDER_FIELDS)
+    write_csv("payment_methods.csv", pay_rows, PAY_FIELDS)
+    # 参考: APIレスポンス外の店舗識別マスタ（多業態の判別用）
+    write_csv("stores_reference.csv", store_rows,
               ["storeNo", "storeName", "gyotai", "taxDisplay", "businessHours"])
 
-    write_csv("product_master.csv", product_rows,
-              ["storeNo", "productId", "productName", "categoryId", "categoryName",
-               "unitPrice", "cost", "consumptionTaxId", "taxRate", "taxType", "taxDisplay", "productCd"])
-
-    write_csv("transactions.csv", tx_rows,
-              ["storeNo", "transactionType", "checkType", "canceledFlg", "transactionId",
-               "transactionGroupId", "voucherCreationDateTime", "transactionDateTime", "businessDate",
-               "transactionCanceledDateTime", "regiId", "staffId", "voucherNo", "resourceName",
-               "customerCount", "itemCount", "orderAmount", "orderDiscountTotalAmount", "totalAmount",
-               "standardTaxTotalAmount", "reducedTaxTotalAmount", "noTaxTotalAmount", "taxAmount",
-               "includedTaxAmount", "excludedTaxAmount", "standardTaxAmount", "reducedTaxAmount",
-               "change", "customerId", "customerNo", "updDateTime", "regDateTime",
-               "originalTransactionId", "refundType"])
-
-    write_csv("order_lines.csv", line_rows,
-              ["storeNo", "transactionId", "businessDate", "transactionDateTime", "transactionType",
-               "orderId", "productId", "productName", "productIdForReceipt", "categoryId", "categoryName",
-               "orderCount", "discountedPrice", "taxRate", "taxType", "cost", "productCd",
-               "consumptionTaxId", "printIntendedFlg", "displayOrder", "sellingByWeightFlg",
-               "lineSalesInclTax", "lineSalesExclTax", "lineTaxAmount", "lineCost", "lineGrossProfit"])
-
-    write_csv("payments.csv", pay_rows,
-              ["storeNo", "transactionId", "paymentMethodId", "paymentDateTime", "paymentMethodName",
-               "paymentType", "amount", "standardTaxAmount", "reducedTaxAmount", "noTaxAmount",
-               "securitiesFlg", "change"])
-
-    # -----------------------------------------------------------------------
-    # 商品別売上サマリ（月次集計）= 本データの主役
-    #   会計(+) と 返品(-) を相殺し、取消(canceledFlg=1)は除外
-    # -----------------------------------------------------------------------
-    canceled_tx = {t["transactionId"] for t in tx_rows if t.get("canceledFlg") == "1"}
-    summary = {}
-    for ln in line_rows:
-        if ln["transactionId"] in canceled_tx:
-            continue
-        sign = -1 if ln.get("transactionType") == "1" else 1
-        key = (ln["storeNo"], ln["productId"])
-        if key not in summary:
-            summary[key] = {
-                "storeNo": ln["storeNo"], "productId": ln["productId"],
-                "productName": ln["productName"], "categoryId": ln["categoryId"],
-                "categoryName": ln["categoryName"], "unitPrice": ln["discountedPrice"],
-                "qty": 0, "salesInclTax": 0, "salesExclTax": 0, "taxAmount": 0,
-                "cost": 0, "grossProfit": 0, "refundQty": 0,
-            }
-        s = summary[key]
-        s["qty"] += sign * ln["orderCount"]
-        s["salesInclTax"] += sign * ln["lineSalesInclTax"]
-        s["salesExclTax"] += sign * ln["lineSalesExclTax"]
-        s["taxAmount"] += sign * ln["lineTaxAmount"]
-        s["cost"] += sign * ln["lineCost"]
-        s["grossProfit"] += sign * ln["lineGrossProfit"]
-        if sign < 0:
-            s["refundQty"] += ln["orderCount"]
-
-    summary_rows = []
-    for s in summary.values():
-        gpr = round(s["grossProfit"] / s["salesExclTax"] * 100, 1) if s["salesExclTax"] else 0
-        summary_rows.append({
-            **s,
-            "period": "2026-05",
-            "grossProfitRate": gpr,
-        })
-    summary_rows.sort(key=lambda r: (r["storeNo"], -r["salesInclTax"]))
-
-    write_csv("product_sales_summary.csv", summary_rows,
-              ["period", "storeNo", "productId", "productName", "categoryId", "categoryName",
-               "unitPrice", "qty", "refundQty", "salesExclTax", "salesInclTax", "taxAmount",
-               "cost", "grossProfit", "grossProfitRate"])
-
-    # -----------------------------------------------------------------------
-    # ビューア用データ（viewer/viewer-data.js）— file://でも動くよう埋め込み
-    # -----------------------------------------------------------------------
-    store_meta = {s["storeNo"]: s for s in store_rows}
-    daily = {}  # (storeNo, businessDate) -> {sales, count, customers}
-    for t in tx_rows:
-        if t.get("canceledFlg") == "1":
-            continue
-        sign = -1 if t["transactionType"] == "1" else 1
-        k = (t["storeNo"], t["businessDate"])
-        dd = daily.setdefault(k, {"sales": 0, "count": 0, "customers": 0})
-        dd["sales"] += sign * (t["totalAmount"] or 0)
-        dd["count"] += sign * 1
-        dd["customers"] += sign * (t["customerCount"] or 0)
-
-    viewer = {"period": "2026-05", "stores": [], "products": [], "daily": [], "category": []}
-    for s in store_rows:
-        viewer["stores"].append(s)
-    for r in summary_rows:
-        viewer["products"].append({
-            "storeNo": r["storeNo"], "productId": r["productId"], "productName": r["productName"],
-            "categoryName": r["categoryName"], "qty": r["qty"], "salesInclTax": r["salesInclTax"],
-            "salesExclTax": r["salesExclTax"], "cost": r["cost"], "grossProfit": r["grossProfit"],
-            "grossProfitRate": r["grossProfitRate"],
-        })
-    for (sn, bd), v in sorted(daily.items()):
-        viewer["daily"].append({"storeNo": sn, "businessDate": bd, **v})
-    # カテゴリ別集計
-    cat = {}
-    for r in summary_rows:
-        k = (r["storeNo"], r["categoryName"])
-        c = cat.setdefault(k, {"storeNo": r["storeNo"], "categoryName": r["categoryName"],
-                               "salesInclTax": 0, "grossProfit": 0, "qty": 0})
-        c["salesInclTax"] += r["salesInclTax"]
-        c["grossProfit"] += r["grossProfit"]
-        c["qty"] += r["qty"]
-    viewer["category"] = sorted(cat.values(), key=lambda x: (x["storeNo"], -x["salesInclTax"]))
-
-    import json
-    with open(os.path.join(VIEWER, "viewer-data.js"), "w", encoding="utf-8") as f:
-        f.write("// 自動生成: generate.py が出力。手で編集しない。\n")
-        f.write("window.DEMO_DATA = ")
-        f.write(json.dumps(viewer, ensure_ascii=False))
-        f.write(";\n")
-
-    # サマリ表示
-    print("=== 生成完了 ===")
-    print(f"店舗: {len(store_rows)}  商品マスタ: {len(product_rows)}")
-    print(f"取引(transactions): {len(tx_rows)}  うち返品: {sum(1 for t in tx_rows if t['transactionType']=='1')}  取消: {len(canceled_tx)}")
-    print(f"注文明細(order_lines): {len(line_rows)}")
-    print(f"支払(payments): {len(pay_rows)}")
-    print(f"商品別売上サマリ(product_sales_summary): {len(summary_rows)} 商品")
-    print()
-    for s in STORES:
-        sn = s["storeNo"]
-        tot = sum(r["salesInclTax"] for r in summary_rows if r["storeNo"] == sn)
-        gp = sum(r["grossProfit"] for r in summary_rows if r["storeNo"] == sn)
-        print(f"  {s['gyotai']:6s} {s['storeName']:24s} 月商(税込)= {tot:>10,} 円  粗利= {gp:>10,} 円")
+    print("=== 生成完了（APIスキーマ1:1 生データ） ===")
+    print(f"transactions.csv      : {len(tx_rows):>6} 行 (会計 {sum(1 for t in tx_rows if t['transactionType']=='0')} / 返品 {sum(1 for t in tx_rows if t['transactionType']=='1')} / 取消 {sum(1 for t in tx_rows if t['canceledFlg']=='1')})")
+    print(f"orders.csv (商品別売上): {len(order_rows):>6} 行")
+    print(f"payment_methods.csv   : {len(pay_rows):>6} 行")
+    print(f"stores_reference.csv  : {len(store_rows):>6} 行 (参考マスタ)")
+    print(f"列数: transactions={len(TX_FIELDS)} / orders={len(ORDER_FIELDS)} / payment_methods={len(PAY_FIELDS)}")
 
 
 if __name__ == "__main__":

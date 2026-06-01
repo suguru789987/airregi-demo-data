@@ -1,24 +1,19 @@
-# Airレジ連携 デモデータ（商品別売上）
+# Airレジ連携 デモデータ（API 1:1 生データ）
 
-ラクミー Web経営管理 × **Airレジ 取引情報取得API**（`/api/transactions`）の連携開発用デモデータ一式。
-Airレジ API仕様書 1.1.1版「IF定義書_01 取引情報取得」のレスポンススキーマに準拠し、
-**複数業態（居酒屋 / カフェ / レストラン）** の1ヶ月分（2026-05）の売上を生成する。
+ラクミー Web経営管理 × **Airレジ 取引情報取得API**（`/api/transactions`）の**レジ連携開発で使う生のデモデータ**。
+Airレジ API仕様書 1.1.1版「IF定義書_01 取引情報取得」のレスポンススキーマに **1:1 準拠**し、
+複数業態（居酒屋 / カフェ / レストラン）の1ヶ月分（2026-05）の取引を生成する。
 
-> ⚠️ 本データは**API仕様書スキーマに基づく架空のデモデータ**であり、実顧客データではありません。
+> ⚠️ **API仕様書スキーマに基づく架空のデモデータ**。実顧客データではありません（PIIなし）。
 
 ---
 
-## 何ができるか
+## 設計方針
 
-- Airレジ取引APIのネストしたJSONレスポンスを、連携開発で扱いやすい **5つのCSVに正規化分割**
-- 業態ごとに **商品マスタ・カテゴリ・価格帯・税区分（内税/外税・10%/軽減8%）・客層** を作り分け
-- **商品別売上サマリ（月次集計）** を出力 ← 本データの主役
-- 単独HTMLの **商品別売上ビューア** で業態別ランキング・カテゴリ構成・日次推移を可視化
-
-```
-月商（税込・デモ）   居酒屋 ¥5,456,407 ／ カフェ ¥4,291,070 ／ レストラン ¥11,535,940
-取引 5,217件（うち返品100・レジ締め前取消50） ／ 注文明細 20,818行 ／ 商品 72
-```
+- **APIオブジェクト = 1 CSVテーブル**。ネストJSON（`transactions[]` → `orders[]` / `paymentMethods[]`）を正規化分割
+- **列はAPIスキーマと完全一致**（分析用の派生集計列は入れない＝コネクタのパース/マッピング検証にそのまま使える生データ）
+- 業態ごとに商品マスタ・カテゴリ・税区分（内税/外税・標準10%/軽減8%）・客層を作り分け
+- **商品別売上は `orders.csv`（取引明細粒度）が主役**。月次集計等はコネクタ側で行う想定
 
 ---
 
@@ -26,80 +21,53 @@ Airレジ API仕様書 1.1.1版「IF定義書_01 取引情報取得」のレス�
 
 ```
 airregi-demo-data/
-├── generate.py                 # 決定論的ジェネレータ（seed固定・再実行で同一出力）
-├── data/
-│   ├── stores.csv              # 店舗マスタ（3業態）
-│   ├── product_master.csv      # 商品マスタ（72商品）
-│   ├── transactions.csv        # 取引ヘッダ（会計/返品） 1行=1取引
-│   ├── order_lines.csv         # 注文明細＝商品別売上の元データ 1行=1注文明細 ★
-│   ├── payments.csv            # 支払い情報 1行=1支払い
-│   └── product_sales_summary.csv # 商品別売上サマリ（月次集計） ★主役
-└── viewer/
-    ├── index.html              # 商品別売上ビューア（単独HTML・file://で動作）
-    └── viewer-data.js          # ↑用データ（generate.pyが出力・CSVと同一ソース）
+├── generate.py               # 決定論的ジェネレータ（seed=20260501・標準ライブラリのみ）
+└── data/
+    ├── transactions.csv       # 取引ヘッダ（会計/返品） 55列＝API全項目  1行=1取引
+    ├── orders.csv             # 注文明細＝商品別売上 33列＝orders[]全項目  1行=1明細 ★主役
+    ├── payment_methods.csv    # 支払い情報 11列＝paymentMethods[]全項目  1行=1支払い
+    └── stores_reference.csv   # 参考：店舗識別マスタ（APIレスポンス外・多業態の判別用）
 ```
 
-`★` が連携開発／商品別売上分析の中心ファイル。
+### 規模（2026-05・生成実測）
+```
+transactions     5,161行（会計 5,062 / 返品 99 / レジ締め前取消 50）
+orders           20,824行
+payment_methods  5,161行
+商品マスタ        72商品 / 3店舗(業態)
+```
+
+### データ整合性（generate.py 実行時に検証可能）
+- 会計恒等式 `orderAmount / totalAmount / taxAmount` が明細(orders)から再計算と**全件一致**
+- `Σ payment.amount == totalAmount` 全件一致 ／ orders・payment のFK孤立なし
+- 返品行は `originalTransactionId / refundType / originalVoucherNo` を充足、会計専用項目は空
 
 ---
 
-## CSV項目定義（API仕様書との対応）
+## テーブル定義（API項目との対応）
 
-### order_lines.csv（注文明細 ＝ 商品別売上の元データ）
-Airレジ取引API `transactions[].orders[]` 配下に相当。明細単位の売上・原価・粗利を付与済み。
+CSVの列名・並びは仕様書のレスポンス項目に一致。先頭の `storeNo` / `transactionId` のみ、
+ネスト構造をフラット化するための**結合キー**として各行に保持（`storeNo` はレスポンス最上位、`transactionId` は親取引のID）。
 
-| 列 | API項目 | 説明 |
-|---|---|---|
-| storeNo | storeNo | 店舗番号（13桁） |
-| transactionId | transactionId | 取引ID（32桁・ヘッダFK） |
-| businessDate | businessDate | 営業日 YYYYMMDD |
-| transactionDateTime | transactionDateTime | 取引日時 ISO8601 |
-| transactionType | transactionType | 0:会計 / 1:返品 |
-| orderId | orderId | 注文ID（32桁） |
-| productId | productId | 商品ID |
-| productName | productName | 商品名 |
-| productIdForReceipt | productIdForReceipt | 商品名(レシート用) |
-| categoryId / categoryName | categoryId / categoryName | カテゴリ |
-| orderCount | orderCount | 数量 |
-| discountedPrice | discountedPrice | 変更後単価（表示単価） |
-| taxRate | taxRate | 税率 8 / 10 |
-| taxType | taxType | 0:内税 / 1:外税 |
-| cost | cost | 原価（単価あたり） |
-| productCd | productCd | 商品コード（店舗任意設定・店舗間統一キー） |
-| consumptionTaxId | consumptionTaxId | 01:旧8% / 02:標準10% / 03:軽減8% / 04:非課税 |
-| printIntendedFlg / displayOrder / sellingByWeightFlg | 同名 | 印刷対象 / 表示順 / 量り売り |
-| **lineSalesInclTax** | （導出） | 明細 税込売上 |
-| **lineSalesExclTax** | （導出） | 明細 税抜売上 |
-| **lineTaxAmount** | （導出） | 明細 消費税 |
-| **lineCost** | （導出） | 明細 原価合計（cost×orderCount） |
-| **lineGrossProfit** | （導出） | 明細 粗利（税抜売上−原価） |
+### transactions.csv（取引ヘッダ ＝ `transactions[]`）
+`transactionType`(0:会計/1:返品), `checkType`, `canceledFlg`, `transactionId`, `transactionGroupId`,
+`businessDate`, `transactionDateTime`, `regiId`, `staffId`, `voucherNo`, `customerCount`, `itemCount`,
+`orderAmount`(小計), `totalAmount`(合計), 税内訳(`standardTaxTotalAmount`/`reducedTaxTotalAmount`/`noTaxTotalAmount`),
+`taxAmount`/`includedTaxAmount`/`excludedTaxAmount`, `change`, 修正系(`fix*`/`fixed*`),
+返品系(`originalTransactionId`/`refundType`/`refundMemo`/`checkDate`/`originalVoucherNo`) など **計55項目**。
+仕様の「○=常に返却／空欄=条件付き／-=返却しない」に倣い、会計専用・返品専用の項目は該当しない取引種別で空。
 
-> `line*` 列はAPI素の項目ではなく、連携・分析を容易にするため本ジェネレータが算出した派生列。
+### orders.csv（注文明細 ＝ `transactions[].orders[]`）★商品別売上の生データ
+`orderId`, `productId`, `productName`, `productIdForReceipt`, `categoryId`, `categoryName`,
+`orderCount`(数量), `discountedPrice`(単価), `taxRate`, `taxType`(0内税/1外税), `cost`(原価),
+`productCd`(店舗任意設定・**店舗間統一キー**), `consumptionTaxId`(01旧8/02標準10/03軽減8/04非課税),
+`variationId`/`variationName1`/`variationName2`, `courseParentMenuId`/`hodaiParentMenuId`,
+量り売り系(`sellingByWeightFlg`/`orderQuantity*`/`pricePerUnit`/`salesUnit*`) など **計33項目**。
+※本データセットでは バリエーション/コース/放題/量り売り は未使用のため当該列は空（列はスキーマ準拠で保持）。
 
-### product_sales_summary.csv（商品別売上サマリ・月次）
-`order_lines` を **(storeNo, productId)** 単位で集計。
-**会計(+)から返品(−)を控除**し、**レジ締め前取消（canceledFlg=1）は除外**した純売上。
-
-| 列 | 説明 |
-|---|---|
-| period | 集計期間 2026-05 |
-| storeNo / productId / productName / categoryId / categoryName / unitPrice | 商品属性 |
-| qty | 純販売数（返品控除後） |
-| refundQty | 返品数 |
-| salesExclTax / salesInclTax | 売上（税抜 / 税込） |
-| taxAmount | 消費税 |
-| cost | 原価合計 |
-| grossProfit | 粗利（税抜売上−原価） |
-| grossProfitRate | 粗利率(%) |
-
-### transactions.csv（取引ヘッダ）
-`transactions[]` 直下に相当。`orderAmount`(小計)・`totalAmount`(合計)・税内訳・釣り・`originalTransactionId`(返品元) 等。
-
-### payments.csv（支払い）
-`paymentMethods[]` 配下に相当。`paymentType` … 000:現金 / 050:外部連携決済(Airペイ等) / 101:商品券 / 102:売掛金。
-
-### product_master.csv / stores.csv
-商品マスタ・店舗マスタ（業態・税表示・営業時間）。
+### payment_methods.csv（支払い ＝ `transactions[].paymentMethods[]`）
+`paymentMethodId`, `paymentMethodName`, `paymentType`(000現金/050外部連携/101商品券/102売掛金),
+`amount`, `standardTaxAmount`/`reducedTaxAmount`/`noTaxAmount`, `securitiesFlg` の **計11項目**。
 
 ---
 
@@ -118,12 +86,10 @@ Airレジ取引API `transactions[].orders[]` 配下に相当。明細単位の�
 ## 再生成
 
 ```bash
-python3 generate.py          # 依存なし・標準ライブラリのみ。seed=20260501 固定で毎回同一出力
+python3 generate.py     # 依存なし。seed固定で毎回同一出力。整合性サマリを標準出力に表示
 ```
-データ量を変えるには `generate.py` の `base_tx_per_day` / `PERIOD_START` / `PERIOD_END` を編集。
+データ量・期間は `base_tx_per_day` / `PERIOD_START` / `PERIOD_END` で調整。
 
-## ビューア
-
-`viewer/index.html` をブラウザで開く（`file://` でも動作。`viewer-data.js` を同梱）。
-業態タブ切替・KPI・カテゴリ別構成・日次推移・**商品別売上ランキング（列ソート可）** を表示。
-GitHub Pages 公開時は `viewer/` を配信すればそのまま動く。
+## 本データセットで未使用の仕様要素（必要なら拡張可）
+全体割引(`discounts[]`)・サービス料(`serviceCharges[]`)・会計金額修正(`fix*`)・バリエーション・
+コース/放題・量り売り。連携コネクタでこれらのパースも検証したい場合は別途データ追加で対応可能。
