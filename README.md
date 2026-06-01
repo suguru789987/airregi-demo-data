@@ -1,8 +1,9 @@
 # Airレジ連携 デモデータ（API 1:1 生データ）
 
-ラクミー Web経営管理 × **Airレジ 取引情報取得API**（`/api/transactions`）の**レジ連携開発で使う生のデモデータ**。
-Airレジ API仕様書 1.1.1版「IF定義書_01 取引情報取得」のレスポンススキーマに **1:1 準拠**し、
-複数業態（居酒屋 / カフェ / レストラン）の1ヶ月分（2026-05）の取引を生成する。
+ラクミー Web経営管理 × **Airレジ データ連携API**（取引情報取得 / 入出金情報取得 / 精算情報取得）の**レジ連携開発で使う生のデモデータ**。
+Airレジ API仕様書 1.1.1版「IF定義書_01 取引情報取得 / 02 入出金情報取得 / 03 精算情報取得」のレスポンススキーマに **1:1 準拠**し、
+複数業態（居酒屋 / カフェ / レストラン）の1ヶ月分（2026-05）を生成する。
+**精算・入出金は取引データから導出**しているため、純売上・消費税・支払方法別・返品・割引が取引と突合する。
 
 > ⚠️ **API仕様書スキーマに基づく架空のデモデータ**。実顧客データではありません（PIIなし）。
 
@@ -22,21 +23,35 @@ Airレジ API仕様書 1.1.1版「IF定義書_01 取引情報取得」のレス�
 
 ```
 airregi-demo-data/
-├── generate.py               # 決定論的ジェネレータ（seed=20260501・標準ライブラリのみ）
+├── generate.py               # ① 取引データ生成（決定論的・seed=20260501・標準ライブラリのみ）
+├── generate_settlements.py   # ② 入出金・精算を①の取引から導出生成（seed=20260502）
 └── data/
+    │── 【取引情報取得API /api/transactions】
     ├── transactions.csv       # 取引ヘッダ（会計/返品/会計修正） 55列＝API全項目  1行=1取引
     ├── orders.csv             # 注文明細＝商品別売上 33列＝orders[]全項目  1行=1明細 ★主役
-    ├── payment_methods.csv    # 支払い情報 11列＝paymentMethods[]全項目
+    ├── payment_methods.csv    # 支払い情報 ＝paymentMethods[]全項目
     ├── discounts.csv          # 全体割引 ＝discounts[]全項目
     ├── service_charges.csv    # サービス料 ＝serviceCharges[]全項目
-    └── stores_reference.csv   # 参考：店舗識別マスタ（APIレスポンス外・多業態の判別用）
+    │── 【入出金情報取得API /api/cashInOuts】
+    ├── cash_in_outs.csv       # 入出金（釣銭補充/経費出金等） ＝cashInOuts[]全項目
+    │── 【精算情報取得API /api/regiResets】
+    ├── regi_resets.csv        # 精算（レジ締め）店舗×営業日×レジ単位  60列＝regiResets[]スカラ全項目
+    ├── regi_reset_payments.csv       # 精算内訳：支払方法別 ＝paymentMethods[]
+    ├── regi_reset_discounts.csv      # 精算内訳：全体割引 ＝discounts[]
+    ├── regi_reset_service_charges.csv# 精算内訳：サービス料 ＝serviceCharges[]
+    ├── regi_reset_refund_methods.csv # 精算内訳：返金方法 ＝refundMethods[]
+    ├── regi_resets_store_summary.csv # 精算レスポンス最上位：伝票削除件数/金額（店舗単位）
+    │── 【参考】
+    └── stores_reference.csv   # 店舗識別マスタ（APIレスポンス外・多業態の判別用）
 ```
+精算系の子CSVは `regiResetId`（＝`storeNo-businessDate-regiId` の合成キー）で `regi_resets.csv` と結合。
 
 ### 規模（2026-05・生成実測）
 ```
 transactions     5,212行（会計 5,112 / 返品 100 / レジ締め前取消 64 / 会計修正(checkType=2) 94）
-orders          24,540行
-payment_methods  5,212行 ／ discounts 170行 ／ service_charges 310行
+orders          24,540行 ／ payment_methods 5,212 ／ discounts 170 ／ service_charges 310
+cash_in_outs        72行（入金 26 / 出金 46）
+regi_resets        158行（店舗×営業日×レジ）＋ 内訳子CSV（payments 692 / refund 64 / discounts 73 / service 62）
 商品マスタ        72商品＋特殊SKU / 3店舗(業態)
 ```
 
@@ -51,12 +66,19 @@ payment_methods  5,212行 ／ discounts 170行 ／ service_charges 310行
 | サービス料（`serviceCharges[]`） | 310 | レストランのディナー10%。標準税率に内包 |
 | 会計修正（`checkType=2` + `fix*`/`fixed*`） | 94 | 金額マイナス修正。`fixedTotalAmount=totalAmount+fixAmount` |
 
-### データ整合性（generate.py 実行＋付属検算で全件確認済）
+### データ整合性（全件検算済）
+**取引内**
 - 会計恒等式 `orderAmount / totalAmount / taxAmount` を明細(orders)＋割引＋サービス料から再計算し**全件一致**
 - `Σ payment.amount == totalAmount`（会計修正は `fixedTotalAmount`）全件一致
 - 割引linkage `orderAmount − totalAmount == ΣdiscountAmount` / サービス料linkage `totalAmount − orderAmount == ΣserviceChargeAmount` 全件一致
-- orders・payment・discounts・serviceCharges のFK孤立なし
 - 返品行は `originalTransactionId / refundType / originalVoucherNo` を充足、会計専用項目は空
+
+**精算↔取引（導出の突合）**
+- 純売上(税抜)：`Σ regi_resets.netSales == Σ取引(会計−返品)の税抜売上` 店舗別 全一致
+- 精算内部：`netSales == sales − taxTotalAmount == standardTaxSales+reducedTaxSales+noTaxSales`、`taxTotalAmount == 標準+軽減` 全一致
+- 現金：`金種内訳(cash10000…cash1)合計 == realAmount`、`realAmount − estimateAmount == diffAmount`、`estimateAmount == つり銭準備金+現金売上−現金返金+入出金` 全一致
+- `Σ regi_reset_payments.amount == その精算の会計支払合計` 全一致
+- 全CSVのFK（transactionId / regiResetId）孤立なし
 
 ---
 
@@ -92,6 +114,20 @@ CSVの列名・並びは仕様書のレスポンス項目に一致。先頭の `
 ### service_charges.csv（サービス料 ＝ `serviceCharges[]`）
 `serviceChargeId`, `serviceChargeName`, `serviceChargeRate`(0〜99), `serviceChargeAmount`。
 
+### cash_in_outs.csv（入出金 ＝ `/api/cashInOuts` の `cashInOuts[]`）
+`regiOperationHistId`, `regiId`, `staffId`, `regiOperationDateTime`, `businessDate`, `regiResetDateTime`,
+`amount`（入金=正/出金=負）, `comment`。釣銭補充・両替・経費出金などのレジ操作履歴。
+
+### regi_resets.csv（精算 ＝ `/api/regiResets` の `regiResets[]`）
+店舗×営業日×レジ端末ごとの**レジ締め集計**。**その営業日の取引から導出**。スカラ全60項目を収録：
+`salesFormType`, `sales`(総売上税込), `netSales`(純売上税抜), `taxTotalAmount`, 税率別売上/消費税内訳,
+`refundCount`/`refundAmount`/返金税内訳, `fixTotalCount`/`fixAmount`(会計修正), `checkCount`/`groupCount`/`customerCount`,
+`formalReceiptIssueCount`/`Amount`(領収書), `cashInAmount`/`cashOutAmount`/`cashInOutAmount`,
+`realAmount`(実レジ金額)/`estimateAmount`(想定)/`diffAmount`(過不足)/`changeReserve`(つり銭準備金)/`depositAmount`,
+金種内訳 `cash10000`〜`cash1`, `comment`, `staffId`。
+ネスト配列は別CSV（`regi_reset_payments` / `_discounts` / `_service_charges` / `_refund_methods`）。
+最上位の伝票削除件数/金額は `regi_resets_store_summary.csv`。
+
 ---
 
 ## 業態と税区分
@@ -109,6 +145,8 @@ CSVの列名・並びは仕様書のレスポンス項目に一致。先頭の `
 ## 再生成
 
 ```bash
-python3 generate.py     # 依存なし。seed固定で毎回同一出力。整合性サマリを標準出力に表示
+python3 generate.py              # ① 取引データ生成（transactions/orders/payments/discounts/service_charges）
+python3 generate_settlements.py  # ② ①の取引から入出金・精算を導出生成（generate.py の後に実行）
 ```
-データ量・期間は `base_tx_per_day` / `PERIOD_START` / `PERIOD_END` で調整。
+依存なし・標準ライブラリのみ。seed固定で毎回同一出力。各スクリプトが生成サマリを標準出力に表示。
+データ量・期間は `generate.py` の `base_tx_per_day` / `PERIOD_START` / `PERIOD_END` で調整。
